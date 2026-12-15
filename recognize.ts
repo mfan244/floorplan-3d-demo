@@ -1,6 +1,7 @@
 import cvURL from "@techstark/opencv-js/dist/opencv.js?url";
 import { validate, type Wall } from "./model";
 import { trace } from "./trace";
+import { dimensions } from "./dimensions";
 let loading: Promise<any> | undefined;
 function opencv() {
   return (loading ??= new Promise((resolve, reject) => {
@@ -32,8 +33,9 @@ export async function recognize(src: string, width: number, height: number) {
     ink = new cv.Mat();
   try {
     cv.cvtColor(pixels, ink, cv.COLOR_RGBA2GRAY);
+    const gray = ink.data.slice();
     cv.threshold(ink, ink, 180, 255, cv.THRESH_BINARY_INV);
-    const draft = trace(ink.data, fine.width, fine.height, width, height);
+    const draft = trace(ink.data, fine.width, fine.height, width, height, gray);
     if (draft) return validate(draft);
   } finally {
     pixels.delete();
@@ -51,6 +53,7 @@ export async function recognize(src: string, width: number, height: number) {
     mask = new cv.Mat();
   try {
     cv.cvtColor(input, mask, cv.COLOR_RGBA2GRAY);
+    const gray = mask.data.slice();
     cv.threshold(mask, mask, 115, 255, cv.THRESH_BINARY_INV);
     // Merge long, adjacent scanline runs into wall bands.
     const walls: Wall[] = [];
@@ -99,12 +102,17 @@ export async function recognize(src: string, width: number, height: number) {
       )
         throw Error(fail);
     }
+    const dims = dimensions(gray, W, H, x, y, dx, dy);
+    width = dims?.width ?? width;
     const meters = (v: number) => +((v * width) / dx).toFixed(3);
+    const depth = dims?.depth ?? meters(dy);
     const X = (v: number) => meters(Math.max(0, Math.min(dx, v - x))),
-      Y = (v: number) => meters(Math.max(0, Math.min(dy, v - y)));
+      Y = (v: number) =>
+        +((Math.max(0, Math.min(dy, v - y)) * depth) / dy).toFixed(3);
     return validate({
       width,
-      depth: meters(dy),
+      depth,
+      scale: dims?.scale ?? "estimate",
       height,
       walls: walls.map(
         ([a, b, u, v, t]): Wall => [X(a), Y(b), X(u), Y(v), meters(t)],

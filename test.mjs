@@ -114,6 +114,49 @@ try {
   assert.equal(traced.outline.length, 6);
   assert.equal(traced.walls.length, 6);
   assert(await download.isEnabled());
+  const image = (name) => ({
+    name,
+    mimeType: "image/png",
+    buffer: Buffer.from(drawing, "base64"),
+  });
+  await img.setInputFiles([image("ground.png"), image("upper.png")]);
+  await page.getByText("仅看本层").click();
+  const selector = page.getByLabel("选择楼层");
+  await selector.selectOption("1");
+  await page.getByText("前移").click();
+  await page.locator("strong").waitFor();
+  assert.match(
+    await selector.locator("option").first().innerText(),
+    /upper.png/,
+  );
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByText("添加楼层").click();
+  await (await chooser).setFiles(image("third.png"));
+  await page.locator("strong").waitFor();
+  assert.equal(await selector.locator("option").count(), 3);
+  const stacked = inspect(await save(download));
+  assert.equal(stacked.images.length, 2);
+  for (const i of [1, 2, 3]) {
+    const floor = stacked.nodes.find((n) => n.name === "Floor_L" + i);
+    const primitive = stacked.meshes[floor.mesh].primitives[0];
+    assert.equal(
+      stacked.materials[primitive.material].name,
+      i === 1 ? "Oak" : "Carpet",
+    );
+    assert(Number.isInteger(primitive.attributes.TEXCOORD_0));
+  }
+  const floors = await save(page.getByText("导出 JSON"));
+  assert.equal(JSON.parse(floors).floors.length, 3);
+  await page.getByText("移除").click();
+  await page.locator("strong").waitFor();
+  assert.equal(await selector.locator("option").count(), 2);
+  await page.locator("input[type=file]").last().setInputFiles({
+    name: "stack.json",
+    mimeType: "application/json",
+    buffer: floors,
+  });
+  await page.locator("strong").waitFor();
+  assert.equal(await selector.locator("option").count(), 3);
   await page.locator("input[type=file]").last().setInputFiles({
     name: "custom.json",
     mimeType: "application/json",

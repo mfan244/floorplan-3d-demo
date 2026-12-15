@@ -152,6 +152,7 @@ export function trace(
   h: number,
   width: number,
   height: number,
+  gray?: Uint8Array,
 ): Plan | null {
   const raw = pairs(p, w, h);
   if (raw.length < 4 || raw.length > 400) return null;
@@ -178,9 +179,14 @@ export function trace(
     right = Math.max(...X),
     up = Math.min(...Y),
     bottom = Math.max(...Y);
-  const m = (v: number) => +((v * width) / (right - left + t)).toFixed(3);
+  const dx = right - left + t,
+    dy = bottom - up + t;
+  const dims = gray && dimensions(gray, w, h, left - t / 2, up - t / 2, dx, dy);
+  width = dims?.width ?? width;
+  const m = (v: number) => +((v * width) / dx).toFixed(3);
+  const depth = dims?.depth ?? m(dy);
   const x = (u: number) => m(u - left + t / 2),
-    y = (v: number) => m(v - up + t / 2);
+    y = (v: number) => +(((v - up + t / 2) * depth) / dy).toFixed(3);
   const walls: Wall[] = [];
   const inside = (a: number, b: number) =>
     best.reduce((ok, [u, v], i) => {
@@ -227,5 +233,17 @@ export function trace(
     );
   }
   if (walls.length < 4 || walls.length > 100) return null;
-  return { width, height, depth: m(bottom - up + t), outline, walls };
+  const result: Plan = {
+    width,
+    height,
+    depth,
+    outline,
+    walls,
+    scale: dims?.scale ?? "estimate",
+  };
+  return gray
+    ? details(result, gray, w, left - t / 2, up - t / 2, dx, dy)
+    : result;
 }
+import { dimensions } from "./dimensions";
+import { details } from "./features";

@@ -53,6 +53,7 @@ export function viewer(el: HTMLElement) {
     model?.traverse((m) => {
       if (m instanceof T.Mesh || m instanceof T.LineSegments) {
         m.geometry.dispose();
+        m.material.map?.dispose();
         m.material.dispose();
       }
     });
@@ -63,6 +64,14 @@ export function viewer(el: HTMLElement) {
   return {
     view,
     clear,
+    isolate(level: number) {
+      if (!model) return;
+      model.traverse((m) => {
+        if (m instanceof T.Mesh)
+          m.visible = !level || m.name.endsWith("_L" + level);
+      });
+      draw();
+    },
     async show(data: ArrayBuffer) {
       const group = (await new GLTFLoader().parseAsync(data, "")).scene;
       clear();
@@ -78,26 +87,6 @@ export function viewer(el: HTMLElement) {
       group.traverse((m) => {
         if (m instanceof T.Mesh) {
           m.add(new T.LineSegments(new T.EdgesGeometry(m.geometry), ink));
-          if (m.name.startsWith("Oak")) {
-            const seams = [];
-            for (let z = bounds.min.z + 0.24; z < bounds.max.z; z += 0.24)
-              seams.push(bounds.min.x, 0.003, z, bounds.max.x, 0.003, z);
-            const geo = new T.BufferGeometry();
-            geo.setAttribute(
-              "position",
-              new T.Float32BufferAttribute(seams, 3),
-            );
-            group.add(
-              new T.LineSegments(
-                geo,
-                new T.LineBasicMaterial({
-                  color: 0x885326,
-                  opacity: 0.24,
-                  transparent: true,
-                }),
-              ),
-            );
-          }
         }
       });
       scene.add(group);

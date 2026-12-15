@@ -73,6 +73,33 @@ function Drawing({ p }: { p: Plan }) {
           ))}
         </g>
       ))}
+      {p.stair && (
+        <g stroke="#596773" strokeWidth=".026">
+          <rect
+            {...{
+              x: p.stair.x,
+              y: p.stair.y,
+              width: p.stair.width,
+              height: p.stair.depth,
+            }}
+            fill="#e0e5e9"
+          />
+          {Array.from({ length: p.stair.steps - 1 }, (_, i) => {
+            const { x, y, width, depth, steps, axis } = p.stair!;
+            const a = (i + 1) / steps;
+            return (
+              <path
+                key={i}
+                d={
+                  axis === "y"
+                    ? "M" + x + " " + (y + depth * a) + "h" + width
+                    : "M" + (x + width * a) + " " + y + "v" + depth
+                }
+              />
+            );
+          })}
+        </g>
+      )}
       <g fontSize=".32" fill="#637582" textAnchor="middle">
         <text x={w / 2} y={-0.4}>
           {w} m
@@ -96,88 +123,152 @@ function App() {
     v = useRef<ReturnType<typeof viewer> | null>(null);
   const input = useRef<HTMLInputElement>(null),
     json = useRef<HTMLInputElement>(null);
-  const [plan, P] = useState<Plan | null>(sample),
-    [src, S] = useState(""),
-    [name, N] = useState("Courtyard 01 · 示例户型");
+
+  type Level = { plan: Plan; src: string; name: string };
+  const exampleLevel = {
+    plan: sample,
+    src: "",
+    name: "Courtyard 01 · 示例户型",
+  };
+  const [levels, setLevels] = useState<Level[]>([exampleLevel]);
+  const [index, select] = useState(0),
+    [solo, isolate] = useState(false);
+  const { plan, src, name } = levels[index] ?? exampleLevel;
   const [height, H] = useState(2.8),
-    [width, W] = useState(10),
     [glb, G] = useState<Blob>(),
     [busy, B] = useState(false),
-    [error, E] = useState("");
-  const [top, T] = useState(false);
-  const [drawing, showDrawing] = useState(false);
+    [error, E] = useState(""),
+    [progress, report] = useState("");
+  const [top, T] = useState(false),
+    [drawing, showDrawing] = useState(false);
+  const append = useRef(false);
+  const urls = useRef(new Set<string>());
   useEffect(() => {
     try {
       v.current = viewer(host.current!);
-      build(sample);
+      build(levels);
     } catch {
       E("请启用 WebGL 2 后重新打开页面。");
     }
-    return () => v.current?.dispose();
+    return () => {
+      v.current?.dispose();
+      for (const url of urls.current) URL.revokeObjectURL(url);
+    };
   }, []);
-  useEffect(
-    () => () => {
-      if (src) URL.revokeObjectURL(src);
-    },
-    [src],
-  );
   function reset() {
     v.current?.clear();
     G(undefined);
     E("");
     T(false);
+    isolate(false);
   }
-  async function build(p: Plan | null, image = src) {
+  async function build(next: Level[], active = 0) {
     reset();
     B(true);
+    report("正在生成三维模型…");
+    for (const url of urls.current)
+      if (!next.some((l) => l.src === url)) {
+        URL.revokeObjectURL(url);
+        urls.current.delete(url);
+      }
+    setLevels(next);
+    select(active);
     try {
-      const data = p || (await recognize(image, width, height));
-      P(data);
-      const bytes = await generate(data);
+      const bytes = await generate(next.map((l) => l.plan));
       if (!v.current) throw Error("WebGL 不可用");
       await v.current.show(bytes);
       G(new Blob([bytes], { type: "model/gltf-binary" }));
     } catch (e) {
-      E(String(e instanceof Error ? e.message : e));
+      E(e instanceof Error ? e.message : String(e));
     } finally {
       B(false);
     }
   }
-  function load(p: Plan, label: string, keepImage = false) {
-    validate(p);
-    if (!keepImage) S("");
-    P(p);
+  function load(p: Plan, label: string) {
     H(p.height);
-    N(label);
-    build(p);
+    showDrawing(false);
+    build([{ plan: p, src: "", name: label }]);
   }
-  async function file(f?: File) {
-    if (!f || busy) return;
+  async function files(list: FileList | null, more = false) {
+    if (!list?.length || busy) return;
+    const batch = Array.from(list);
+    const previous = more ? levels : [];
+    const next = [...previous];
     showDrawing(false);
     reset();
-    P(null);
-    if (!/\.json$/i.test(f.name)) S("");
-    N(f.name);
-    if (f.size > 20e6) {
-      E("请选择小于 20 MB 的文件。");
-      return;
-    }
-    if (/\.json$/i.test(f.name)) {
-      try {
-        load(JSON.parse(await f.text()), f.name, true);
-      } catch {
-        E("JSON 无效，请按示例格式检查墙线和洞口。");
+    B(true);
+    try {
+      for (const f of batch) {
+        report("正在识别第 " + (next.length + 1) + " 层 · " + f.name);
+        if (f.size > 20e6) throw Error("单个文件不能超过 20 MB。");
+        if (/\.json$/i.test(f.name)) {
+          const doc = JSON.parse(await f.text());
+          const plans: Plan[] = Array.isArray(doc.floors) ? doc.floors : [doc];
+          if (!plans.length || plans.length > 30)
+            throw Error("请检查 JSON 楼层数量");
+          for (const [i, p] of plans.entries())
+            next.push({
+              plan: validate(p),
+              src: batch.length === 1 ? levels[i]?.src || "" : "",
+              name: f.name,
+            });
+        } else {
+          if (!["image/png", "image/jpeg", "image/webp"].includes(f.type))
+            throw Error("请选择 PNG、JPG、WebP 或 JSON。");
+          const url = URL.createObjectURL(f);
+          urls.current.add(url);
+          const p = await recognize(url, 10, height);
+          next.push({ plan: p, src: url, name: f.name });
+        }
       }
-    } else if (["image/png", "image/jpeg", "image/webp"].includes(f.type)) {
-      const image = URL.createObjectURL(f);
-      S(image);
-      await build(null, image);
-    } else E("请选择 PNG、JPG、WebP 或 JSON。");
+      H(next[previous.length].plan.height);
+      await build(next, previous.length);
+    } catch (e) {
+      for (const url of urls.current)
+        if (!levels.some((l) => l.src === url)) {
+          URL.revokeObjectURL(url);
+          urls.current.delete(url);
+        }
+      E(
+        "第 " +
+          (next.length + 1) +
+          " 层未导入。" +
+          (e instanceof Error ? e.message : String(e)) +
+          " 原有楼层已保留。",
+      );
+      B(false);
+    }
+  }
+  function focus(i: number) {
+    select(i);
+    H(levels[i].plan.height);
+    if (solo) v.current?.isolate(i + 1);
+  }
+  function move(delta: number) {
+    const next = [...levels],
+      j = index + delta;
+    [next[index], next[j]] = [next[j], next[index]];
+    build(next, j);
+  }
+  function remove() {
+    const next = levels.filter((_, i) => i !== index);
+    H(next[0].plan.height);
+    build(next);
   }
   function adjust(n: number) {
     reset();
-    H(Math.min(5, Math.max(2.4, +n.toFixed(1))));
+    const value = Math.min(5, Math.max(2.4, +n.toFixed(1)));
+    H(value);
+    setLevels(
+      levels.map((l, i) =>
+        i === index ? { ...l, plan: { ...l.plan, height: value } } : l,
+      ),
+    );
   }
+  const openings = plan.walls.flatMap(
+    (w) => w.slice(5) as import("./model").Opening[],
+  );
+  const windows = openings.filter((h) => h[0] === "window").length;
   return (
     <>
       <header>
@@ -211,9 +302,10 @@ function App() {
             hidden
             ref={input}
             type="file"
+            multiple
             accept="image/png,image/jpeg,image/webp"
             onChange={(e) => {
-              file(e.target.files?.[0]);
+              files(e.target.files, append.current);
               e.target.value = "";
             }}
           />
@@ -223,16 +315,48 @@ function App() {
             type="file"
             accept=".json"
             onChange={(e) => {
-              file(e.target.files?.[0]);
+              files(e.target.files);
               e.target.value = "";
             }}
           />
+
+          <small>
+            按上传顺序建模，第一张为一层，第二张为二层，依此类推。可多选或逐层添加。
+          </small>
+          {levels.length > 1 && (
+            <div className="levels">
+              <select
+                aria-label="选择楼层"
+                disabled={busy}
+                value={index}
+                onChange={(e) => focus(+e.target.value)}
+              >
+                {levels.map((l, i) => (
+                  <option key={i} value={i}>
+                    第 {i + 1} 层 · {l.name}
+                  </option>
+                ))}
+              </select>
+              <button disabled={busy || index === 0} onClick={() => move(-1)}>
+                前移
+              </button>
+              <button
+                disabled={busy || index === levels.length - 1}
+                onClick={() => move(1)}
+              >
+                后移
+              </button>
+              <button disabled={busy} onClick={remove}>
+                移除
+              </button>
+            </div>
+          )}
           <div
             className="paper"
             onDragOver={(e) => e.preventDefault()}
             onDrop={(e) => {
               e.preventDefault();
-              file(e.dataTransfer.files[0]);
+              files(e.dataTransfer.files);
             }}
           >
             {src && !(drawing && plan) ? (
@@ -252,7 +376,15 @@ function App() {
               disabled={!plan || busy}
               onClick={() =>
                 save(
-                  new Blob([JSON.stringify({ ...plan, height }, null, 2)]),
+                  new Blob([
+                    JSON.stringify(
+                      levels.length === 1
+                        ? plan
+                        : { floors: levels.map((l) => l.plan) },
+                      null,
+                      2,
+                    ),
+                  ]),
                   "plan.json",
                 )
               }
@@ -260,43 +392,55 @@ function App() {
               导出 JSON
             </button>
           </div>
-          <button
-            className="upload"
-            disabled={busy}
-            onClick={() => input.current?.click()}
-          >
-            <Upload />
-            上传户型图 <small>PNG / JPG / WebP</small>
-          </button>
-          {src && /\.json$/i.test(name) && (
-            <small>左侧图片仅作对照，模型来自导入的 JSON。</small>
-          )}
-          {src && !/\.json$/i.test(name) && (
-            <>
-              <label>
-                外墙总宽 (m)
-                <input
-                  type="number"
-                  min="1"
-                  max="100"
-                  value={width || ""}
-                  disabled={busy}
-                  onChange={(e) => {
-                    reset();
-                    P(null);
-                    W(+e.target.value);
-                  }}
-                />
-              </label>
+
+          <div className="uploads">
+            <button
+              className="upload"
+              disabled={busy}
+              onClick={() => {
+                append.current = false;
+                input.current?.click();
+              }}
+            >
+              <Upload />
+              {src || levels.length > 1 ? "重新上传" : "上传户型图"}
+            </button>
+            {(src || plan !== sample) && (
+              <button
+                disabled={busy}
+                onClick={() => {
+                  append.current = true;
+                  input.current?.click();
+                }}
+              >
+                <Plus />
+                添加楼层
+              </button>
+            )}
+          </div>
+          <div className="facts">
+            <b>
+              第 {index + 1} 层 · {index === 0 ? "木地板" : "灰色地毯"}
+            </b>
+            {" · "}
+            {plan.width} × {plan.depth} m
+            <div>
+              {openings.length - windows} 道门 · {windows} 扇窗 ·{" "}
+              {plan.stair ? "检测到楼梯" : "未检测到楼梯"}
+            </div>
+            {src && (
               <small>
-                {busy
-                  ? "正在解析图纸和建模…"
-                  : plan
-                    ? "已自动导入 JSON 草稿。请核对墙线和总宽，门窗可能缺失。"
-                    : "按图纸填写总宽后重新生成。仅支持水平和垂直墙线。"}
+                {/\.json$/i.test(name)
+                  ? "模型来自导入的 JSON。"
+                  : plan.scale === "dimensions"
+                    ? "已读取总宽与进深。"
+                    : plan.scale === "width"
+                      ? "已读取总宽，进深按比例估算。"
+                      : "未读到可靠尺寸，按 10 m 总宽估算。"}{" "}
+                请核对门窗、楼梯与比例。
               </small>
-            </>
-          )}
+            )}
+          </div>
           <label>
             墙体高度{" "}
             <div className="step">
@@ -319,8 +463,8 @@ function App() {
           </label>
           <button
             className="primary"
-            disabled={busy || (!src && !plan)}
-            onClick={() => build(plan && { ...plan, height })}
+            disabled={busy}
+            onClick={() => build(levels, index)}
           >
             {busy ? "正在建模…" : "Generate 3D"}
             <ArrowRight />
@@ -341,6 +485,18 @@ function App() {
           <div className="stage">
             <div ref={host} className="host" />
             <div className="tabs">
+              {levels.length > 1 && (
+                <button
+                  disabled={!glb}
+                  className={solo ? "active" : ""}
+                  onClick={() => {
+                    v.current?.isolate(solo ? 0 : index + 1);
+                    isolate(!solo);
+                  }}
+                >
+                  {solo ? "显示整栋" : "仅看本层"}
+                </button>
+              )}
               {[false, true].map((t) => (
                 <button
                   key={+t}
@@ -358,14 +514,24 @@ function App() {
             </div>
             {!glb && (
               <p role="status">
-                {error ||
-                  (busy ? "正在生成三维模型…" : "点击 Generate 3D 生成模型")}
+                {error || (busy ? progress : "点击 Generate 3D 生成模型")}
               </p>
             )}
             {glb && plan && (
               <strong>
-                {area(plan).toFixed(1)} m²　·　
-                {plan.walls.length} 段墙
+                {levels.length > 1 &&
+                  (solo
+                    ? "第 " + (index + 1) + " 层 · "
+                    : levels.length + " 层 · ")}
+                {(solo
+                  ? area(plan)
+                  : levels.reduce((s, l) => s + area(l.plan), 0)
+                ).toFixed(1)}{" "}
+                m²　·　
+                {solo
+                  ? plan.walls.length
+                  : levels.reduce((s, l) => s + l.plan.walls.length, 0)}{" "}
+                段墙
                 {src ? (/\.json$/i.test(name) ? " · JSON" : " · 估算") : ""}
               </strong>
             )}
