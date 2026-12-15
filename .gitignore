@@ -1,0 +1,12 @@
+node_modules/
+dist/
+package/
+npm.tgz
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.glb
+.env*
+*.zip
+!sculta.zip
