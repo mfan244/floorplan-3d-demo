@@ -64,7 +64,6 @@ try {
       mimeType: "image/png",
       buffer: Buffer.from(data, "base64"),
     });
-    await generate.click();
     await page
       .locator('strong, [role=status]:not(:has-text("正在"))')
       .first()
@@ -78,14 +77,48 @@ try {
   assert.equal(inspect(await save(download)).nodes.length, 6);
   await upload(true);
   assert(await download.isDisabled());
-  await page
-    .locator("input[type=file]")
-    .last()
-    .setInputFiles({
-      name: "custom.json",
-      mimeType: "application/json",
-      buffer: plan,
-    });
+  const drawing = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 900;
+    canvas.height = 700;
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "white";
+    ctx.fillRect(0, 0, 900, 700);
+    ctx.lineWidth = 2;
+    for (const inset of [0, 7]) {
+      ctx.beginPath();
+      ctx.moveTo(120 + inset, 100 + inset);
+      ctx.lineTo(780 - inset, 100 + inset);
+      ctx.lineTo(780 - inset, 600 - inset);
+      ctx.lineTo(400 + inset, 600 - inset);
+      ctx.lineTo(400 + inset, 390 - inset);
+      ctx.lineTo(120 + inset, 390 - inset);
+      ctx.closePath();
+      ctx.stroke();
+    }
+    ctx.beginPath();
+    ctx.moveTo(40, 60);
+    ctx.lineTo(860, 60);
+    ctx.stroke();
+    ctx.fillStyle = "black";
+    ctx.fillText("6600", 450, 50);
+    return canvas.toDataURL().split(",")[1];
+  });
+  await img.setInputFiles({
+    name: "drawing.png",
+    mimeType: "image/png",
+    buffer: Buffer.from(drawing, "base64"),
+  });
+  await page.getByText("查看墙线").click();
+  const traced = JSON.parse(await save(page.getByText("导出 JSON")));
+  assert.equal(traced.outline.length, 6);
+  assert.equal(traced.walls.length, 6);
+  assert(await download.isEnabled());
+  await page.locator("input[type=file]").last().setInputFiles({
+    name: "custom.json",
+    mimeType: "application/json",
+    buffer: plan,
+  });
   inspect(await save(download));
   await page.getByText("Load Example").click();
   await page.locator("strong").waitFor();

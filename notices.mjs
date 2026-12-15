@@ -13,6 +13,7 @@ const files = [
   "viewer.ts",
   "model.ts",
   "recognize.ts",
+  "trace.ts",
   "example.json",
   "tsconfig.json",
   "vite.config.ts",

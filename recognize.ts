@@ -1,5 +1,6 @@
 import cvURL from "@techstark/opencv-js/dist/opencv.js?url";
 import { validate, type Wall } from "./model";
+import { trace } from "./trace";
 let loading: Promise<any> | undefined;
 function opencv() {
   return (loading ??= new Promise((resolve, reject) => {
@@ -10,13 +11,34 @@ function opencv() {
     document.head.append(script);
   }));
 }
-const fail =
-  "未找到可靠的矩形外墙。请使用白底、粗黑直墙的清晰户型图，或导入 JSON。";
+const fail = "未找到可靠的闭合外墙。请裁掉图框、摆正图纸，或导入 JSON。";
 export async function recognize(src: string, width: number, height: number) {
   const img = new Image();
   img.src = src;
   await img.decode();
+  if (width < 1 || width > 100) throw Error("外墙总宽应在 1 到 100 米之间。");
   const cv = await opencv();
+  // Retain fine double strokes before the lower-resolution solid-wall pass.
+  const fine = document.createElement("canvas");
+  const ratio = Math.min(1, 1500 / Math.max(img.width, img.height));
+  fine.width = Math.round(img.width * ratio);
+  fine.height = Math.round(img.height * ratio);
+  if (Math.min(fine.width, fine.height) < 100) throw Error(fail);
+  const pen = fine.getContext("2d")!;
+  pen.fillStyle = "white";
+  pen.fillRect(0, 0, fine.width, fine.height);
+  pen.drawImage(img, 0, 0, fine.width, fine.height);
+  const pixels = cv.imread(fine),
+    ink = new cv.Mat();
+  try {
+    cv.cvtColor(pixels, ink, cv.COLOR_RGBA2GRAY);
+    cv.threshold(ink, ink, 180, 255, cv.THRESH_BINARY_INV);
+    const draft = trace(ink.data, fine.width, fine.height, width, height);
+    if (draft) return validate(draft);
+  } finally {
+    pixels.delete();
+    ink.delete();
+  }
   const c = document.createElement("canvas"),
     scale = 900 / Math.max(img.width, img.height);
   const W = (c.width = Math.round(img.width * scale)),

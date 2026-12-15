@@ -105,6 +105,7 @@ function App() {
     [busy, B] = useState(false),
     [error, E] = useState("");
   const [top, T] = useState(false);
+  const [drawing, showDrawing] = useState(false);
   useEffect(() => {
     try {
       v.current = viewer(host.current!);
@@ -126,15 +127,15 @@ function App() {
     E("");
     T(false);
   }
-  async function build(p: Plan | null) {
+  async function build(p: Plan | null, image = src) {
     reset();
     B(true);
     try {
-      const data = p || (await recognize(src, width, height));
+      const data = p || (await recognize(image, width, height));
+      P(data);
       const bytes = await generate(data);
       if (!v.current) throw Error("WebGL 不可用");
       await v.current.show(bytes);
-      P(data);
       G(new Blob([bytes], { type: "model/gltf-binary" }));
     } catch (e) {
       E(String(e instanceof Error ? e.message : e));
@@ -152,6 +153,7 @@ function App() {
   }
   async function file(f?: File) {
     if (!f || busy) return;
+    showDrawing(false);
     reset();
     P(null);
     if (!/\.json$/i.test(f.name)) S("");
@@ -166,9 +168,11 @@ function App() {
       } catch {
         E("JSON 无效，请按示例格式检查墙线和洞口。");
       }
-    } else if (["image/png", "image/jpeg", "image/webp"].includes(f.type))
-      S(URL.createObjectURL(f));
-    else E("请选择 PNG、JPG、WebP 或 JSON。");
+    } else if (["image/png", "image/jpeg", "image/webp"].includes(f.type)) {
+      const image = URL.createObjectURL(f);
+      S(image);
+      await build(null, image);
+    } else E("请选择 PNG、JPG、WebP 或 JSON。");
   }
   function adjust(n: number) {
     reset();
@@ -231,7 +235,7 @@ function App() {
               file(e.dataTransfer.files[0]);
             }}
           >
-            {src ? (
+            {src && !(drawing && plan) ? (
               <img src={src} alt="上传的户型图" />
             ) : plan ? (
               <Drawing p={plan} />
@@ -239,6 +243,11 @@ function App() {
           </div>
           <div className="line">
             <span>{name}</span>
+            {src && plan && (
+              <button onClick={() => showDrawing(!drawing)}>
+                {drawing ? "查看原图" : "查看墙线"}
+              </button>
+            )}
             <button
               disabled={!plan || busy}
               onClick={() =>
@@ -259,10 +268,10 @@ function App() {
             <Upload />
             上传户型图 <small>PNG / JPG / WebP</small>
           </button>
-          {src && name.endsWith(".json") && (
+          {src && /\.json$/i.test(name) && (
             <small>左侧图片仅作对照，模型来自导入的 JSON。</small>
           )}
-          {src && !name.endsWith(".json") && (
+          {src && !/\.json$/i.test(name) && (
             <>
               <label>
                 外墙总宽 (m)
@@ -280,7 +289,11 @@ function App() {
                 />
               </label>
               <small>
-                只估算矩形户型粗直墙。请核对比例，门窗和洞口需用 JSON 补充。
+                {busy
+                  ? "正在解析图纸和建模…"
+                  : plan
+                    ? "已自动导入 JSON 草稿。请核对墙线和总宽，门窗可能缺失。"
+                    : "按图纸填写总宽后重新生成。仅支持水平和垂直墙线。"}
               </small>
             </>
           )}
